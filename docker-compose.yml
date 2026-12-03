@@ -1,0 +1,243 @@
+
+services:
+
+  nginx:
+    image: nginx:stable-alpine
+    container_name: authshield-nginx
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:9443:443"
+
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+
+    networks:
+      authshield-proxy:
+        ipv4_address: 172.30.10.10
+
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+
+  mongodb:
+    image: mongo:8.0
+    container_name: authshield-mongodb
+    restart: unless-stopped
+
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?Required}
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/mongo_root_password
+
+    secrets:
+      - mongo_root_password
+
+
+    volumes:
+      - mongodb_data:/data/db
+
+    networks:
+      - authshield-network
+
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 15s
+      timeout: 15s
+      retries: 10
+      start_period: 60s
+
+
+  
+  
+  redis:
+    image: redis:7.4-alpine
+    container_name: authshield-redis
+    restart: unless-stopped
+
+    command:
+      - sh
+      - /usr/local/bin/authshield-redis-start.sh
+
+    secrets:
+      - redis_password
+
+    volumes:
+      - redis_data:/data
+      - ./redis/start.sh:/usr/local/bin/authshield-redis-start.sh:ro
+
+    networks:
+      - authshield-network
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'REDISCLI_AUTH="$$(cat /run/secrets/redis_password)" redis-cli ping | grep -q PONG'
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+
+  ai-engine:
+    build:
+      context: ./ai-engine
+      dockerfile: Dockerfile
+
+    image: authshield-ai-engine:1.0
+    container_name: authshield-ai-engine
+    restart: unless-stopped
+
+    environment:
+      MONGO_URI_FILE: /run/secrets/ai_mongo_uri
+
+    secrets:
+      - ai_mongo_uri
+
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
+    networks:
+      - authshield-network
+
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+
+    image: authshield-backend:1.0
+    container_name: authshield-backend
+    restart: unless-stopped
+
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      HOST: 0.0.0.0
+
+      TRUSTED_PROXY_IP: "172.30.10.10"
+
+      MONGO_URI_FILE: /run/secrets/backend_mongo_uri
+      REDIS_URL_FILE: /run/secrets/backend_redis_url
+
+      SESSION_SECRET_FILE: /run/secrets/session_secret
+      MFA_ENCRYPTION_KEY_FILE: /run/secrets/mfa_encryption_key
+      OTP_HMAC_SECRET_FILE: /run/secrets/otp_hmac_secret
+
+      AI_ENGINE_URL: http://ai-engine:8000
+      FRONTEND_URL: https://localhost:9443
+
+      EMAIL_ALERTS_ENABLED: "false"
+      EMAIL_VERIFICATION_ENABLED: ${EMAIL_VERIFICATION_ENABLED:-false}
+
+      SMTP_HOST: ${SMTP_HOST:?Required}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_SECURE: ${SMTP_SECURE:-true}
+      SMTP_USER: ${SMTP_USER:?Required}
+      SMTP_PASS_FILE: /run/secrets/smtp_password
+      SMTP_FROM: ${SMTP_FROM:?Required}
+
+    secrets:
+      - session_secret
+      - mfa_encryption_key
+      - otp_hmac_secret
+      - backend_mongo_uri
+      - backend_redis_url
+      - smtp_password
+
+    expose:
+      - "5000"
+
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai-engine:
+        condition: service_healthy
+
+    networks:
+      - authshield-network
+      - authshield-proxy
+    
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+
+    image: authshield-frontend:1.0
+    container_name: authshield-frontend
+    restart: unless-stopped
+
+    expose:
+      - "3000"
+
+    depends_on:
+      backend:
+        condition: service_healthy
+
+    networks:
+      - authshield-proxy
+
+
+volumes:
+  mongodb_data:
+  redis_data:
+
+
+networks:
+  authshield-network:
+    driver: bridge
+
+  authshield-proxy:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+
+
+secrets:
+  session_secret:
+    file: ./secrets/session_secret.txt
+
+  mfa_encryption_key:
+    file: ./secrets/mfa_encryption_key.txt
+
+  otp_hmac_secret:
+    file: ./secrets/otp_hmac_secret.txt
+
+  backend_mongo_uri:
+    file: ./secrets/backend_mongo_uri.txt
+
+  ai_mongo_uri:
+    file: ./secrets/ai_mongo_uri.txt
+    
+  smtp_password:
+    file: ./secrets/smtp_password.txt
+
+  backend_redis_url:
+    file: ./secrets/backend_redis_url.txt
+
+  mongo_root_password:
+    file: ./secrets/mongo_root_password.txt
+
+  redis_password:
+    file: ./secrets/redis_password.txt

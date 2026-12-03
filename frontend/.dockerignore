@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+coverage
+*.log
+*.pem
+*.key
+*.zip
+npm-debug.log*

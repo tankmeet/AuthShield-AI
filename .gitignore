@@ -1,0 +1,142 @@
+
+# Playwright
+node_modules/
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
+# TLS certificates and private keys
+nginx/certs/
+*.pem
+*.key
+
+
+# Environment variables
+.env
+.env.*
+!.env.example
+!.env.docker.example
+
+# Certificates and private keys
+nginx/certs/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Secrets
+secrets/
+*.secret
+credentials.json
+
+# Dependencies
+node_modules/
+.venv/
+venv/
+
+# Build files
+.next/
+dist/
+build/
+
+# Logs and testing
+*.log
+logs/
+coverage/
+.pytest_cache/
+__pycache__/
+*.pyc
+
+# Database backups
+backups/
+*.dump
+*.bson
+
+# Security assessment reports
+authshield-network-report.txt
+gitleaks-report.json
+semgrep-report.json
+trivy-report.json
+zap-report.html
+zap-report.json
+
+# Temporary source code backups
+login-page-backup.tsx
+*.bak
+*.backup
+
+# Database backups
+backups/
+*.archive
+*.archive.gz
+*.rdb
+*.aof
+
+
+# Environment variables
+.env
+.env.*
+!.env.example
+!.env.docker.example
+!.env.test.example
+
+# Security credentials
+secrets/
+*.secret
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+nginx/certs/
+
+# Dependencies
+node_modules/
+.venv/
+venv/
+
+# Build files
+.next/
+dist/
+build/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Logs and testing
+*.log
+logs/
+coverage/
+tests_backup/
+reports/
+gitleaks*.json
+
+# Database backups
+backups/
+*.dump
+*.bson
+*.archive
+*.archive.gz
+*.rdb
+*.aof
+
+# IDE and operating system
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Machine learning artifacts
+*.joblib
+*.pkl
+# Temporary project files
+*.zip
+*.pptx
+backend/authshield-regression-patch/
+backend/backend/
+tests_backup/
+ai-engine/requirements-backup.txt
+e of AuthShield AI*
+

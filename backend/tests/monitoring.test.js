@@ -1,0 +1,51 @@
+require('./setup');
+process.env.EMAIL_ALERTS_ENABLED='false';
+const {test,before,after}=require('node:test');
+const assert=require('node:assert/strict');
+const crypto=require('node:crypto');
+const mongoose=require('mongoose');
+const request=require('supertest');
+const connectDB=require('../config/db');
+const {redisClient,connectRedis}=require('../config/redis');
+const User=require('../models/User');
+const LoginEvent=require('../models/LoginEvent');
+const {assessRisk,checkAIHealth}=require('../services/aiService');
+const app=require('../app');
+const originalFetch=global.fetch;
+const email=`monitor-${crypto.randomUUID()}@example.test`;
+const emailHash=crypto.createHash('sha256').update(email).digest('hex');
+const password='AuthShield-Monitor-Test-2026!';
+const agent=request.agent(app);
+const otherId=new mongoose.Types.ObjectId();
+let userId, healthMode='online', predictMode='online';
+const prediction={riskScore:10,riskLevel:'LOW',isAnomaly:false,anomalyScore:0.2,recommendation:'ALLOW',algorithm:'Isolation Forest'};
+const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
+before(async()=>{
+ assert.equal(process.env.NODE_ENV,'test');await connectDB();assert.equal(mongoose.connection.name,'authshield_test');await User.init();await connectRedis();
+ global.fetch=async(url,options)=>{
+  if(String(url)===`${process.env.AI_ENGINE_URL}/predict`){assert.equal(options.method,'POST');if(predictMode==='error')return json({},503);if(predictMode==='invalid')return new Response('invalid JSON');if(predictMode==='offline')throw new Error('Simulated connection failure');return json(prediction);}
+  if(String(url)===`${process.env.AI_ENGINE_URL}/health`){assert.equal(options.method,'GET');if(healthMode==='offline')throw new Error('Simulated connection failure');if(healthMode==='timeout'){throw new DOMException('Simulated timeout','TimeoutError');}if(healthMode==='http')return json({},503);if(healthMode==='invalid')return new Response('invalid JSON');return json({status:'Healthy',modelLoaded:healthMode!=='model',mongodb:healthMode==='db'?'Disconnected':'Connected'});}
+  throw new Error('Unexpected HTTP request');
+ };
+ const registration=await agent.post('/api/auth/register').send({name:'Monitoring Test User',email,password});assert.equal(registration.status,201);
+ const user=await User.findOne({email});assert.ok(user);userId=user._id;
+ const login=await agent.post('/api/auth/login').send({email,password});assert.equal(login.status,200);assert.equal(login.body.authenticated,true);
+ await LoginEvent.deleteMany({emailHash});
+ const rows=[['SUCCESS','LOW',10,false],['FAILED','MEDIUM',45,false],['BLOCKED','HIGH',85,true],['FAILED','UNASSESSED',null,false]];
+ await LoginEvent.insertMany(rows.map(([status,riskLevel,riskScore,impossibleTravel],i)=>({userId,emailHash,ipAddress:'192.0.2.10',loginHour:10,status,riskLevel,riskScore,impossibleTravel,createdAt:new Date(Date.now()-i*60000)})));
+ await LoginEvent.create({userId:otherId,emailHash,ipAddress:'198.51.100.99',loginHour:10,status:'SUCCESS',riskLevel:'HIGH',riskScore:90});
+});
+after(async()=>{global.fetch=originalFetch;try{if(mongoose.connection.readyState===1&&mongoose.connection.name==='authshield_test'){await LoginEvent.deleteMany({emailHash});await User.deleteOne({email});if(redisClient.isReady)await redisClient.del(`login:failed:${emailHash}`);}}finally{try{if(redisClient.isOpen)await redisClient.quit();}finally{await mongoose.disconnect();}}});
+test('AI-01: Successful prediction',async()=>{assert.deepEqual(await assessRisk({failedAttempts:0}),prediction);});
+for(const [i,mode] of ['error','invalid','offline'].entries())test(`AI-0${i+2}: Prediction ${mode} fallback`,async()=>{predictMode=mode;try{const result=await assessRisk({});assert.equal(result.riskLevel,'UNASSESSED');assert.equal(result.riskScore,null);assert.equal(result.recommendation,'REVIEW_REQUIRED');}finally{predictMode='online';}});
+for(const [i,mode,expected] of [[5,'online','ONLINE'],[6,'model','DEGRADED'],[7,'db','DEGRADED'],[8,'http','DEGRADED'],[9,'offline','UNAVAILABLE'],[10,'timeout','UNAVAILABLE'],[11,'invalid','UNAVAILABLE']])test(`AI-${String(i).padStart(2,'0')}: Health ${mode}`,async()=>{healthMode=mode;try{const result=await checkAIHealth();assert.equal(result.status,expected);assert.equal(result.healthy,expected==='ONLINE');assert.equal(result.online,expected!=='UNAVAILABLE');assert.ok(result.responseTimeMs>=0);assert.ok(Number.isFinite(Date.parse(result.checkedAt)));if(mode==='model')assert.equal(result.modelLoaded,false);if(['http','offline','timeout','invalid'].includes(mode))assert.equal(result.modelLoaded,null);}finally{healthMode='online';}});
+test('MON-01: Events require authentication',async()=>{assert.equal((await request(app).get('/api/security/events')).status,401);});
+test('MON-02: Health requires authentication',async()=>{assert.equal((await request(app).get('/api/security/health')).status,401);});
+test('MON-03: Accurate event statistics',async()=>{const res=await agent.get('/api/security/events');assert.equal(res.status,200);assert.deepEqual(res.body.statistics,{total:4,successful:1,failed:2,blocked:1,impossibleTravel:1});assert.match(res.headers['cache-control'],/no-store/);});
+test('MON-04: Accurate risk distribution',async()=>{const res=await agent.get('/api/security/events');assert.equal(res.status,200);assert.deepEqual(res.body.riskDistribution,{low:1,medium:1,high:1,unassessed:1});});
+test('MON-05: Cross-user event isolation',async()=>{const res=await agent.get('/api/security/events');assert.equal(res.status,200);assert.equal(res.body.events.length,4);assert.ok(res.body.events.every(e=>e.ipAddress!=='198.51.100.99'));});
+test('MON-06: Event projection and ordering',async()=>{const res=await agent.get('/api/security/events');assert.equal(res.status,200);for(const e of res.body.events){assert.equal(e.emailHash,undefined);assert.equal(e.userId,undefined);assert.equal(e.__v,undefined);}const times=res.body.events.map(e=>Date.parse(e.createdAt));assert.deepEqual(times,[...times].sort((a,b)=>b-a));});
+test('MON-07: Authenticated AI health endpoint',async()=>{const res=await agent.get('/api/security/health');assert.equal(res.status,200);assert.equal(res.body.status,'ONLINE');assert.match(res.headers['cache-control'],/no-store/);});
+test('MON-08: Offline AI health endpoint',async()=>{healthMode='offline';try{const res=await agent.get('/api/security/health');assert.equal(res.status,200);assert.equal(res.body.status,'UNAVAILABLE');}finally{healthMode='online';}});
+test('MON-09: Database failure returns generic error',async()=>{const original=LoginEvent.find;LoginEvent.find=()=>{throw new Error('Simulated database failure');};try{const res=await agent.get('/api/security/events');assert.equal(res.status,500);assert.equal(res.body.message,'Unable to retrieve security activity');}finally{LoginEvent.find=original;}});
+test('MON-10: Event list limited to 50',async()=>{await LoginEvent.insertMany(Array.from({length:51},()=>({userId,emailHash,ipAddress:'192.0.2.10',loginHour:10,status:'SUCCESS',riskLevel:'LOW',riskScore:10})));const res=await agent.get('/api/security/events');assert.equal(res.status,200);assert.equal(res.body.events.length,50);assert.equal(res.body.statistics.total,55);});
